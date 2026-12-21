@@ -5,6 +5,32 @@ import { useEffect, useRef, useState } from "react";
 const API_BASE = (process.env.NEXT_PUBLIC_API_BASE_URL || "https://api.loquihq.com").replace(/\/$/, "");
 const PRIVACY_URL = "https://www.loquihq.com/privacy";
 const UTM_KEY = "lq_utm";
+const REF_KEY = "lq_ref";
+const REF_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
+const CODE_PATTERN = /^[A-Z0-9][A-Z0-9_-]{0,39}$/;
+
+const cleanCode = (v: string | undefined) => {
+  const c = (v || "").trim().toUpperCase();
+  return CODE_PATTERN.test(c) ? c : undefined;
+};
+
+/** Remember a partner code from a /join/CODE link for 90 days, so attribution survives a detour. */
+function rememberRef(code: string | undefined): string | undefined {
+  try {
+    if (code) {
+      localStorage.setItem(REF_KEY, JSON.stringify({ code, ts: Date.now() }));
+      return code;
+    }
+    const saved = localStorage.getItem(REF_KEY);
+    if (saved) {
+      const p = JSON.parse(saved) as { code?: string; ts?: number };
+      if (p && cleanCode(p.code) && Date.now() - (p.ts || 0) < REF_MAX_AGE_MS) return cleanCode(p.code);
+    }
+  } catch {
+    // storage blocked (private mode, some in-app browsers)
+  }
+  return code;
+}
 
 const ROLES = [
   { value: "solo_host", label: "Solo host" },
@@ -39,19 +65,26 @@ function readUtm(): Utm {
 
 const clean = (v: string | undefined) => (v ? v.trim().slice(0, 100).replace(/[^\w.\-+ ]/g, "") || undefined : undefined);
 
-export default function WaitlistForm() {
-  const [values, setValues] = useState({ name: "", email: "", podcastName: "", podcastUrl: "", role: "", episodesPerMonth: "", consent: false, company: "" });
+export default function WaitlistForm({ refCode }: { refCode?: string } = {}) {
+  const [values, setValues] = useState({ name: "", email: "", podcastName: "", podcastUrl: "", role: "", episodesPerMonth: "", consent: false, company: "", partnerCode: cleanCode(refCode) || "" });
   const [errors, setErrors] = useState<Partial<Record<Field, string>>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [done, setDone] = useState(false);
   const startedAt = useRef<number>(0);
   const utm = useRef<Utm>({});
+  const linkRef = useRef<string | undefined>(undefined);
   const thanksRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     startedAt.current = Date.now();
     utm.current = readUtm();
+    linkRef.current = rememberRef(cleanCode(refCode));
+    if (linkRef.current) {
+      const code = linkRef.current;
+      setValues((s) => (s.partnerCode ? s : { ...s, partnerCode: code }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -104,6 +137,8 @@ export default function WaitlistForm() {
           utmSource: clean(utm.current.utmSource),
           utmMedium: clean(utm.current.utmMedium),
           utmCampaign: clean(utm.current.utmCampaign),
+          ref: linkRef.current,
+          partnerCode: cleanCode(values.partnerCode),
         }),
       });
       const body = await res.json().catch(() => null);
@@ -217,6 +252,11 @@ export default function WaitlistForm() {
           </select>
           {err("episodesPerMonth")}
         </div>
+      </div>
+
+      <div className="field">
+        <label htmlFor="f-partnerCode">Partner code (optional)</label>
+        <input className="input" type="text" autoComplete="off" maxLength={40} value={values.partnerCode} onChange={set("partnerCode")} id="f-partnerCode" />
       </div>
 
       {/* Bot trap. Its label and id must not look like a real field (name, company, address...),
